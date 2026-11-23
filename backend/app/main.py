@@ -121,9 +121,10 @@ from app.services.company_service import (
 from app.services.errors import ServiceError
 from app.services.manual_settlement_service import (
     create_manual_settlement,
-    list_manual_settlements,
     reverse_manual_settlement,
     serialize_settlement,
+    list_settlements,
+    serialize_settlement_item,
 )
 from app.services.reconciliation_query_service import (
     COMPLETED_JOB_STATUS,
@@ -146,6 +147,12 @@ from app.services.reconciliation_query_service import (
 )
 from app.services.failure_classifier import get_failure_message
 from app.core.dependencies import get_current_user, require_admin
+
+
+import uuid
+
+from fastapi import Depends, HTTPException, Query
+from sqlalchemy.orm import Session
 
 APP_TITLE = "Bank Statement Reconciliation API"
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -986,14 +993,15 @@ def create_manual_settlement_endpoint(
 
 
 @app.get("/api/reconciliation/{job_id}/manual-settlements")
-def list_manual_settlements_endpoint(
+def list_settlements_endpoint(
     job_id: uuid.UUID,
+    status: Literal["all", "manual", "reversed"] = "all",
     page: PageParam = DEFAULT_PAGE,
     limit: LimitParam = DEFAULT_LIMIT,
     session: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Return manual settlements for one job, newest first."""
+    """Return automatic, active manual and reversed settlements."""
 
     # Check job existence and ownership.
     job = session.get(ReconciliationJob, job_id)
@@ -1011,9 +1019,10 @@ def list_manual_settlements_endpoint(
         )
 
     try:
-        total, items = list_manual_settlements(
+        total, items = list_settlements(
             session,
             job_id,
+            status=status,
             page=page,
             limit=limit,
         )
@@ -1024,13 +1033,14 @@ def list_manual_settlements_endpoint(
 
     return {
         "job_id": str(job_id),
+        "status": status,
         "total": total,
         "page": page,
         "limit": limit,
         "total_pages": total_pages,
         "has_next": page < total_pages,
         "has_previous": page > 1,
-        "items": [serialize_settlement(session, item) for item in items],
+        "items": [serialize_settlement_item(item) for item in items],
     }
 
 

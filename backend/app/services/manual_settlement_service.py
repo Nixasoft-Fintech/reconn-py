@@ -18,9 +18,18 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import (
+    func,
+    select,
+    exists,
+    literal,
+    union_all,
+    Uuid,
+    DateTime,
+    String,
+)
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.db_models import (
     Company,
@@ -38,6 +47,7 @@ from app.services.company_service import get_company, serialize_company
 from app.services.errors import ConflictError, NotFoundError, ValidationError
 from app.services.reconciliation_query_service import COMPLETED_JOB_STATUS
 from app.services.summary_service import recompute_job_summary
+from typing import Any, Literal
 
 ELIGIBLE_SOURCE_STATUSES = {"NOT_FOUND", "AMBIGUOUS", "AMOUNT_MISMATCH"}
 MANUAL_SETTLEMENT_PREFIX = "Manually Settled"
@@ -126,9 +136,7 @@ def _unmatched_bank_id(ref: TransactionReference) -> int:
 
 
 def _snapshot_from_result(result: ReconciliationResult) -> dict[str, Any]:
-    return {
-        field: _json_safe(getattr(result, field)) for field in BANK_FIELDS
-    }
+    return {field: _json_safe(getattr(result, field)) for field in BANK_FIELDS}
 
 
 def _snapshot_from_unmatched(
@@ -150,9 +158,7 @@ def _snapshot_from_unmatched(
         "bank_account_holder": row.account_holder,
         "bank_format": row.bank_format,
         "bank_source_filename": row.source_filename,
-        "bank_extracted_references": _json_safe(
-            row.extracted_references
-        ),
+        "bank_extracted_references": _json_safe(row.extracted_references),
         "bank_data": _json_safe(row.raw_data),
     }
 
@@ -189,9 +195,7 @@ def _require_completed_job(
     )
 
     if job is None:
-        raise NotFoundError(
-            f"Reconciliation job '{job_id}' was not found."
-        )
+        raise NotFoundError(f"Reconciliation job '{job_id}' was not found.")
 
     if (job.status or "").strip().upper() != COMPLETED_JOB_STATUS:
         raise ConflictError(
@@ -234,8 +238,7 @@ def _resolve_source(
         .where(
             ReconciliationResult.job_id == job_id,
             ReconciliationResult.source_type == ref.transaction_type,
-            ReconciliationResult.source_transaction_id
-            == ref.transaction_id,
+            ReconciliationResult.source_transaction_id == ref.transaction_id,
         )
         .with_for_update()
     )
@@ -315,8 +318,7 @@ def _resolve_unmatched_bank(
 
     if existing is not None:
         raise ConflictError(
-            f"Bank transaction '{bank_id}' already has an active manual "
-            "settlement."
+            f"Bank transaction '{bank_id}' already has an active manual " "settlement."
         )
 
     raise NotFoundError(
@@ -461,9 +463,7 @@ def _add_source_target(
             transaction_type=source.source_type,
             record_type="source_result",
             record_id=str(source.id),
-            record_key=(
-                source.source_transaction_id or f"result:{source.id}"
-            ),
+            record_key=(source.source_transaction_id or f"result:{source.id}"),
             result_id=source.id,
             original_status=original_status,
             original_match_type=original_match_type,
@@ -489,9 +489,7 @@ def serialize_target(
         )
         current_status = result.final_status if result is not None else None
     elif target.record_type == "unmatched_bank":
-        current_status = (
-            "MATCHED" if settlement_status == "ACTIVE" else "NOT_FOUND"
-        )
+        current_status = "MATCHED" if settlement_status == "ACTIVE" else "NOT_FOUND"
     elif target.record_type == "linked_bank":
         current_status = "MATCHED" if settlement_status == "ACTIVE" else "LINKED"
     else:
@@ -520,9 +518,7 @@ def serialize_settlement(
         "job_id": str(settlement.job_id),
         "status": settlement.status,
         "match_type": "MANUAL",
-        "company": (
-            serialize_company(company) if company is not None else None
-        ),
+        "company": (serialize_company(company) if company is not None else None),
         "primary": {
             "transaction_type": settlement.primary_transaction_type,
             "record_key": settlement.primary_record_key,
@@ -534,18 +530,61 @@ def serialize_settlement(
         "remarks": settlement.remarks,
         "settlement_remarks": settlement.settlement_remarks,
         "settled_by": settlement.settled_by,
-        "settled_at": settlement.settled_at.isoformat()
-        if settlement.settled_at
-        else None,
+        "settled_at": (
+            settlement.settled_at.isoformat() if settlement.settled_at else None
+        ),
         "reversed_by": settlement.reversed_by,
-        "reversed_at": settlement.reversed_at.isoformat()
-        if settlement.reversed_at
-        else None,
+        "reversed_at": (
+            settlement.reversed_at.isoformat() if settlement.reversed_at else None
+        ),
         "reversal_reason": settlement.reversal_reason,
         "targets": [
             serialize_target(session, target, settlement.status)
             for target in settlement.targets
         ],
+    }
+
+
+def serialize_settlement_item(
+    item: dict[str, Any],
+) -> dict[str, Any]:
+
+    return {
+        "Transaction ID": item.get("transaction_id"),
+        "Row Number": item.get("row_number"),
+        "Reference Number": item.get("reference_number"),
+        "Source Amount": item.get("source_amount"),
+        "Source User": item.get("source_user"),
+        "Source Date": (
+            item["source_date"].isoformat() if item.get("source_date") else None
+        ),
+        "Source Status": item.get("source_status"),
+        "Source Bank": item.get("source_bank"),
+        "Payment Mode": item.get("payment_mode"),
+        "Virtual Account Number": item.get("virtual_account_number"),
+        "ACSMT Row": item.get("acsmt_row"),
+        "ACSMT Bank": item.get("acsmt_bank"),
+        "ACSMT UTR": item.get("acsmt_utr"),
+        "ACSMT Reference Number": item.get("acsmt_reference_number"),
+        "ACSMT Amount": item.get("acsmt_amount"),
+        "ACSMT User": item.get("acsmt_user"),
+        "ACSMT Date": (
+            item["acsmt_date"].isoformat() if item.get("acsmt_date") else None
+        ),
+        "ACSMT Narration": item.get("acsmt_narration"),
+        "Reference Status": item.get("reference_status"),
+        "Amount Status": item.get("amount_status"),
+        "User Status": item.get("user_status"),
+        "Date Status": item.get("date_status"),
+        "Final Status": item.get("final_status"),
+        "Remark": item.get("remark"),
+        "settlement_id": (
+            str(item["settlement_id"]) if item.get("settlement_id") else None
+        ),
+        "settled_by": item.get("settled_by"),
+        "settled_at": (
+            item["settled_at"].isoformat() if item.get("settled_at") else None
+        ),
     }
 
 
@@ -710,39 +749,248 @@ def create_manual_settlement(
         raise
 
 
-def list_manual_settlements(
+
+def list_settlements(
     session: Session,
     job_id: uuid.UUID,
     *,
+    status: Literal["all", "manual", "reversed"] = "all",
     page: int = 1,
     limit: int = 100,
-) -> tuple[int, list[ManualSettlement]]:
+) -> tuple[int, list[dict[str, Any]]]:
+
     _require_completed_job(session, job_id, for_update=False)
 
-    total = int(
-        session.scalar(
-            select(func.count())
-            .select_from(ManualSettlement)
-            .where(ManualSettlement.job_id == job_id)
-        )
-        or 0
-    )
+    if status not in ("all", "manual", "reversed"):
+        raise ValueError("Invalid settlement status.")
 
+    if page < 1 or limit < 1:
+        raise ValueError("Page and limit must be positive.")
+
+    queries = []
+
+    # --------------------------------------------------
+    # 2. ACTIVE MANUAL SETTLEMENTS
+    # --------------------------------------------------
+    if status in ("all", "manual"):
+
+        source_target = aliased(ManualSettlementTarget)
+        bank_target = aliased(ManualSettlementTarget)
+
+        manual_query = (
+            select(
+                ReconciliationResult.id.label("result_id"),
+                ReconciliationResult.source_transaction_id.label("transaction_id"),
+                ReconciliationResult.source_row_number.label("row_number"),
+                ReconciliationResult.source_reference.label("reference_number"),
+                ReconciliationResult.source_amount.label("source_amount"),
+                ReconciliationResult.source_user.label("source_user"),
+                ReconciliationResult.source_date.label("source_date"),
+                ReconciliationResult.source_status.label("source_status"),
+                ReconciliationResult.source_bank.label("source_bank"),
+                ReconciliationResult.source_payment_mode.label("payment_mode"),
+                ReconciliationResult.source_virtual_account_number.label(
+                    "virtual_account_number"
+                ),
+                func.coalesce(
+                    UnmatchedBankTransaction.statement_row_number,
+                    ReconciliationResult.bank_row_number,
+                ).label("acsmt_row"),
+                func.coalesce(
+                    UnmatchedBankTransaction.bank_name,
+                    ReconciliationResult.bank_name,
+                ).label("acsmt_bank"),
+                func.coalesce(
+                    UnmatchedBankTransaction.utr,
+                    ReconciliationResult.bank_utr,
+                ).label("acsmt_utr"),
+                func.coalesce(
+                    UnmatchedBankTransaction.reference,
+                    ReconciliationResult.bank_reference,
+                ).label("acsmt_reference_number"),
+                func.coalesce(
+                    UnmatchedBankTransaction.amount,
+                    ReconciliationResult.bank_amount,
+                ).label("acsmt_amount"),
+                ReconciliationResult.bank_user.label("acsmt_user"),
+                func.coalesce(
+                    UnmatchedBankTransaction.transaction_date,
+                    ReconciliationResult.bank_date,
+                ).label("acsmt_date"),
+                func.coalesce(
+                    UnmatchedBankTransaction.narration,
+                    ReconciliationResult.bank_narration,
+                ).label("acsmt_narration"),
+                ReconciliationResult.reference_status.label("reference_status"),
+                ReconciliationResult.amount_status.label("amount_status"),
+                ReconciliationResult.user_status.label("user_status"),
+                ReconciliationResult.date_status.label("date_status"),
+                ReconciliationResult.final_status.label("final_status"),
+                ManualSettlement.settlement_remarks.label("remark"),
+                ManualSettlement.id.label("settlement_id"),
+                Company.name.label("settled_by"),
+                ManualSettlement.settled_at.label("settled_at"),
+                ManualSettlement.created_at.label("sort_at"),
+            )
+            .join(
+                source_target,
+                source_target.settlement_id == ManualSettlement.id,
+            )
+            .join(
+                ReconciliationResult,
+                ReconciliationResult.id == source_target.result_id,
+            )
+            .outerjoin(
+                bank_target,
+                (bank_target.settlement_id == ManualSettlement.id)
+                & (bank_target.record_type == "unmatched_bank"),
+            )
+            .outerjoin(
+                UnmatchedBankTransaction,
+                UnmatchedBankTransaction.id == bank_target.unmatched_bank_id,
+            )
+            .join(
+                Company,
+                Company.id == ManualSettlement.company_id,
+            )
+            .where(
+                ManualSettlement.job_id == job_id,
+                ManualSettlement.status == "ACTIVE",
+                source_target.record_type == "source_result",
+            )
+        )
+
+        queries.append(manual_query)
+
+    # --------------------------------------------------
+    # 3. REVERSED MANUAL SETTLEMENTS
+    # --------------------------------------------------
+    if status in ("all", "reversed"):
+
+        source_target = aliased(ManualSettlementTarget)
+        bank_target = aliased(ManualSettlementTarget)
+
+        reversed_query = (
+            select(
+                ReconciliationResult.id.label("result_id"),
+                ReconciliationResult.source_transaction_id.label("transaction_id"),
+                ReconciliationResult.source_row_number.label("row_number"),
+                ReconciliationResult.source_reference.label("reference_number"),
+                ReconciliationResult.source_amount.label("source_amount"),
+                ReconciliationResult.source_user.label("source_user"),
+                ReconciliationResult.source_date.label("source_date"),
+                ReconciliationResult.source_status.label("source_status"),
+                ReconciliationResult.source_bank.label("source_bank"),
+                ReconciliationResult.source_payment_mode.label("payment_mode"),
+                ReconciliationResult.source_virtual_account_number.label(
+                    "virtual_account_number"
+                ),
+                func.coalesce(
+                    UnmatchedBankTransaction.statement_row_number,
+                    ReconciliationResult.bank_row_number,
+                ).label("acsmt_row"),
+                func.coalesce(
+                    UnmatchedBankTransaction.bank_name,
+                    ReconciliationResult.bank_name,
+                ).label("acsmt_bank"),
+                func.coalesce(
+                    UnmatchedBankTransaction.utr,
+                    ReconciliationResult.bank_utr,
+                ).label("acsmt_utr"),
+                func.coalesce(
+                    UnmatchedBankTransaction.reference,
+                    ReconciliationResult.bank_reference,
+                ).label("acsmt_reference_number"),
+                func.coalesce(
+                    UnmatchedBankTransaction.amount,
+                    ReconciliationResult.bank_amount,
+                ).label("acsmt_amount"),
+                ReconciliationResult.bank_user.label("acsmt_user"),
+                func.coalesce(
+                    UnmatchedBankTransaction.transaction_date,
+                    ReconciliationResult.bank_date,
+                ).label("acsmt_date"),
+                func.coalesce(
+                    UnmatchedBankTransaction.narration,
+                    ReconciliationResult.bank_narration,
+                ).label("acsmt_narration"),
+                ReconciliationResult.reference_status.label("reference_status"),
+                ReconciliationResult.amount_status.label("amount_status"),
+                ReconciliationResult.user_status.label("user_status"),
+                ReconciliationResult.date_status.label("date_status"),
+                ReconciliationResult.final_status.label("final_status"),
+                ManualSettlement.settlement_remarks.label("remark"),
+                ManualSettlement.id.label("settlement_id"),
+                literal(None, type_=String()).label("settled_by"),
+                literal(None, type_=DateTime(timezone=True)).label("settled_at"),
+                ManualSettlement.created_at.label("sort_at"),
+            )
+            .join(
+                source_target,
+                source_target.settlement_id == ManualSettlement.id,
+            )
+            .join(
+                ReconciliationResult,
+                ReconciliationResult.id == source_target.result_id,
+            )
+            .outerjoin(
+                bank_target,
+                (bank_target.settlement_id == ManualSettlement.id)
+                & (bank_target.record_type == "unmatched_bank"),
+            )
+            .outerjoin(
+                UnmatchedBankTransaction,
+                UnmatchedBankTransaction.id == bank_target.unmatched_bank_id,
+            )
+            .where(
+                ManualSettlement.job_id == job_id,
+                ManualSettlement.status == "REVERSED",
+                source_target.record_type == "source_result",
+            )
+        )
+
+        queries.append(reversed_query)
+
+    # --------------------------------------------------
+    # 4. COMBINE ALL QUERIES
+    # --------------------------------------------------
+    combined_query = union_all(*queries).subquery()
+
+    # --------------------------------------------------
+    # 5. GET TOTAL COUNT
+    # --------------------------------------------------
+    total = int(session.scalar(select(func.count()).select_from(combined_query)) or 0)
+
+    # --------------------------------------------------
+    # 6. APPLY GLOBAL PAGINATION
+    # --------------------------------------------------
     offset = (page - 1) * limit
-    items = list(
-        session.scalars(
-            select(ManualSettlement)
-            .where(ManualSettlement.job_id == job_id)
+
+    items = (
+        session.execute(
+            select(combined_query)
             .order_by(
-                ManualSettlement.settled_at.desc(),
-                ManualSettlement.id.desc(),
+                combined_query.c.sort_at.desc().nullslast(),
+                combined_query.c.result_id.desc(),
             )
             .offset(offset)
             .limit(limit)
         )
+        .mappings()
+        .all()
     )
 
-    return total, items
+    # Remove the internal sorting field from the response.
+    result_items = [
+        {
+            key: value
+            for key, value in item.items()
+            if key != "sort_at" and key != "result_id"
+        }
+        for item in items
+    ]
+
+    return total, result_items
 
 
 def reverse_manual_settlement(
@@ -761,9 +1009,7 @@ def reverse_manual_settlement(
         )
 
         if settlement is None:
-            raise NotFoundError(
-                f"Manual settlement '{settlement_id}' was not found."
-            )
+            raise NotFoundError(f"Manual settlement '{settlement_id}' was not found.")
 
         if (settlement.status or "").upper() != "ACTIVE":
             raise ConflictError(
@@ -792,9 +1038,7 @@ def reverse_manual_settlement(
                 result.final_status = target.original_status
                 result.match_type = target.original_match_type
                 result.company_id = target.original_company_id
-                result.settlement_remarks = (
-                    target.original_settlement_remarks
-                )
+                result.settlement_remarks = target.original_settlement_remarks
                 _apply_bank_snapshot(result, target.original_bank_snapshot)
 
             elif target.record_type == "unmatched_bank":
@@ -814,9 +1058,7 @@ def reverse_manual_settlement(
                         "reversed."
                     )
 
-                unmatched.active_settlement_id = (
-                    target.original_active_settlement_id
-                )
+                unmatched.active_settlement_id = target.original_active_settlement_id
 
             target.active = False
 
