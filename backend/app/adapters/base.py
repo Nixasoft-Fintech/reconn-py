@@ -4,7 +4,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.core.file_reader import read_tabular_file
+from app.utils.file_reader import read_tabular_file
 from app.models.transaction import SourceTransaction
 
 
@@ -35,3 +35,5 @@ class BaseSourceAdapter:
 
     def normalize(self, frame: pd.DataFrame) -> list[SourceTransaction]:
         raise NotImplementedError
+
+

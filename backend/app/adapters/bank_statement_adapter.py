@@ -7,7 +7,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.core.normalizer import (
+from app.utils.normalizer import (
     clean_text,
     normalize_reference,
     normalize_user,
@@ -15,12 +15,12 @@ from app.core.normalizer import (
     parse_datetime,
 )
 from app.models.bank_transaction import BankTransaction
-from app.core.reference_extractor import extract_reference_candidates
+from app.utils.reference_extractor import extract_reference_candidates
 from app.adapters.bank_profile_detector import (
     BankProfile,
     detect_bank_profile,
 )
-from app.core.file_reader import BankStatementReadResult
+from app.utils.file_reader import BankStatementReadResult
 
 # Common narration words and metadata markers that are not party names.
 NARRATION_STOPWORDS = {
@@ -487,3 +487,4 @@ def normalize_bank_statement(
     transactions = adapter.normalize(frame)
 
     return profile, transactions
+

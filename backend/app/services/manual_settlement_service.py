@@ -45,8 +45,8 @@ from app.schemas.manual_settlement import (
 )
 from app.services.company_service import get_company, serialize_company
 from app.services.errors import ConflictError, NotFoundError, ValidationError
-from app.services.reconciliation_query_service import COMPLETED_JOB_STATUS
-from app.services.summary_service import recompute_job_summary
+from app.services.reconciliation.query import COMPLETED_JOB_STATUS
+from app.services.reconciliation.summary import recompute_job_summary
 from typing import Any, Literal
 
 ELIGIBLE_SOURCE_STATUSES = {"NOT_FOUND", "AMBIGUOUS", "AMOUNT_MISMATCH"}

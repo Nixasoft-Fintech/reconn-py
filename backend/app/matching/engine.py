@@ -7,7 +7,7 @@ from decimal import Decimal
 from difflib import SequenceMatcher
 from typing import Iterable
 
-from app.core.normalizer import normalize_reference
+from app.utils.normalizer import normalize_reference
 from app.models.bank_transaction import BankTransaction
 from app.models.reconciliation import MatchResult, ReconciliationOutput
 from app.models.transaction import SourceTransaction
@@ -725,3 +725,4 @@ def reconcile_transactions(
         unmatched_bank_rows=unmatched_bank,
         summary=summary,
     )
+

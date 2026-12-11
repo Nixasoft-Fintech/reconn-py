@@ -20,8 +20,8 @@ from app.db_models import (
     UnmatchedBankTransaction,
 )
 from app.services.errors import ConflictError, NotFoundError
-from app.services.reconciliation_query_service import COMPLETED_JOB_STATUS
-from app.services.summary_service import recompute_job_summary
+from app.services.reconciliation.query import COMPLETED_JOB_STATUS
+from app.services.reconciliation.summary import recompute_job_summary
 
 
 def _require_completed_job(

@@ -4,7 +4,7 @@ import re
 import pandas as pd
 
 from app.adapters.base import BaseSourceAdapter
-from app.core.normalizer import (
+from app.utils.normalizer import (
     clean_text,
     normalize_status,
     normalize_user,
@@ -63,3 +63,4 @@ class FundRequestAdapter(BaseSourceAdapter):
             )
 
         return transactions
+

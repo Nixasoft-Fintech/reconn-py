@@ -3,7 +3,7 @@ from __future__ import annotations
 import pandas as pd
 
 from app.adapters.base import BaseSourceAdapter
-from app.core.normalizer import (
+from app.utils.normalizer import (
     clean_text,
     normalize_reference,
     normalize_status,
@@ -39,3 +39,4 @@ class VATransactionAdapter(BaseSourceAdapter):
                 )
             )
         return transactions
+

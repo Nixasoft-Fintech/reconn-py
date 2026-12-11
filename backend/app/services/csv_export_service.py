@@ -23,7 +23,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
 
 from app.db_models import ReconciliationResult
-from app.services.reconciliation_query_service import (
+from app.services.reconciliation.query import (
     iter_fund_request_results,
     iter_matched_bank_transactions,
     iter_unmatched_bank_transactions,
