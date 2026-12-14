@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import uuid
@@ -16,6 +15,7 @@ from app.services.company_service import (
     get_company,
     list_companies,
     serialize_company,
+    update_company,
 )
 from app.services.errors import ServiceError
 from app.services.reconciliation.query import get_db_session
