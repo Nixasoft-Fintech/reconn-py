@@ -545,20 +545,24 @@ def save_reconciliation(
         result_batch = []
 
         for result in output.results:
-            result_batch.append(_build_result_record(job_id, result))
+            # Skip matched records; persist all other statuses.
+            if result.final_status.upper() == "MATCHED":
+                continue
 
-            if len(result_batch) >= batch_size:
-                _save_batch_with_retry(
-                    ReconciliationResult,
-                    result_batch,
-                    [
-                        ReconciliationResult.job_id,
-                        ReconciliationResult.source_type,
-                        ReconciliationResult.source_row_number,
-                    ],
-                    text("source_row_number IS NOT NULL"),
-                )
-                result_batch.clear()
+        result_batch.append(_build_result_record(job_id, result))
+
+        if len(result_batch) >= batch_size:
+            _save_batch_with_retry(
+                ReconciliationResult,
+                result_batch,
+                [
+                    ReconciliationResult.job_id,
+                    ReconciliationResult.source_type,
+                    ReconciliationResult.source_row_number,
+                ],
+                text("source_row_number IS NOT NULL"),
+            )
+        result_batch.clear()
 
         if result_batch:
             _save_batch_with_retry(
