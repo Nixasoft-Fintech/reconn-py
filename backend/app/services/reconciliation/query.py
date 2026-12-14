@@ -14,6 +14,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from fastapi import logger
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -23,6 +24,9 @@ from app.db_models import (
     ReconciliationResult,
     UnmatchedBankTransaction,
 )
+import logging
+
+logger = logging.getLogger(__name__)
 
 FUND_REQUEST_SOURCE_TYPE = "fund_request"
 VA_TRANSACTION_SOURCE_TYPE = "va_transaction"
@@ -252,7 +256,11 @@ def _source_result_filters(
     filters = [
         ReconciliationResult.job_id == job_id,
         ReconciliationResult.source_type == source_type,
-        ReconciliationResult.final_status == internal_status,
+        ReconciliationResult.final_status.in_(
+            internal_status
+            if isinstance(internal_status, tuple)
+            else (internal_status,)
+        ),
     ]
     filters.extend(
         _search_conditions(
@@ -286,8 +294,27 @@ def _count_source_results(
             )
         )
     )
+    logger.info(
+        "COUNT SQL: %s",
+        statement.compile(
+            dialect=session.bind.dialect,
+            compile_kwargs={"literal_binds": True},
+        ),
+    )
 
-    return int(session.scalar(statement) or 0)
+    logger.info(
+        "COUNT RESULT | job_id=%s | source_type=%s | status=%s",
+        job_id,
+        source_type,
+        internal_status,
+    )
+
+    result = session.scalar(statement)
+    logger.info("COUNT RESULT VALUE: %s", result)
+
+    return int(result or 0)
+
+    # return int(session.scalar(statement) or 0)
 
 
 def _list_source_results(

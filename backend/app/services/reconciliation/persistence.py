@@ -541,6 +541,23 @@ def save_reconciliation(
 
         batch_size = 1000
 
+        logger.info(
+            "Persistence status counts | %s",
+            {
+                status: sum(
+                    1
+                    for result in output.results
+                    if result.source.source_type.lower() == "va_transaction"
+                    and result.final_status.upper() == status
+                )
+                for status in {
+                    result.final_status.upper()
+                    for result in output.results
+                    if result.source.source_type.lower() == "va_transaction"
+                }
+            },
+        )
+
         # Save reconciliation results.
         result_batch = []
 
@@ -549,20 +566,20 @@ def save_reconciliation(
             if result.final_status.upper() == "MATCHED":
                 continue
 
-        result_batch.append(_build_result_record(job_id, result))
+            result_batch.append(_build_result_record(job_id, result))
 
-        if len(result_batch) >= batch_size:
-            _save_batch_with_retry(
-                ReconciliationResult,
-                result_batch,
-                [
-                    ReconciliationResult.job_id,
-                    ReconciliationResult.source_type,
-                    ReconciliationResult.source_row_number,
-                ],
-                text("source_row_number IS NOT NULL"),
-            )
-        result_batch.clear()
+            if len(result_batch) >= batch_size:
+                _save_batch_with_retry(
+                    ReconciliationResult,
+                    result_batch,
+                    [
+                        ReconciliationResult.job_id,
+                        ReconciliationResult.source_type,
+                        ReconciliationResult.source_row_number,
+                    ],
+                    text("source_row_number IS NOT NULL"),
+                )
+                result_batch.clear()
 
         if result_batch:
             _save_batch_with_retry(
@@ -577,9 +594,8 @@ def save_reconciliation(
             )
 
         logger.info(
-            "Reconciliation results persistence completed | job_id=%s | rows=%d",
+            "Reconciliation results persistence completed | job_id=%s",
             job_id,
-            len(output.results),
         )
 
         # Save all unmatched bank transactions (credit and debit).

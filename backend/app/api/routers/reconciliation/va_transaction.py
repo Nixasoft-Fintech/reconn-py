@@ -1,6 +1,6 @@
 import uuid
 from typing import Any
-
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -37,6 +37,8 @@ from .common import (
     _require_completed_job,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 
@@ -72,6 +74,14 @@ def get_va_transaction_results(
     total = count_va_transaction_results(
         session,
         job_id,
+        internal_status,
+        filters,
+    )
+
+    logger.info(
+        "VA API filters | job_id=%s | status=%s | internal_status=%s | filters=%s",
+        job_id,
+        status,
         internal_status,
         filters,
     )
