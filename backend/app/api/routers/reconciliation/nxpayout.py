@@ -39,16 +39,12 @@ from .common import (
 
 router = APIRouter()
 
+
 @router.get("/api/reconciliation/{job_id}/nxpayouts")
 def get_nxpayout_results(
     job_id: uuid.UUID,
     status: PayoutResultStatus = Query(...),
     search: TextFilterParam = None,
-    reference: TextFilterParam = None,
-    amount: AmountFilterParam = None,
-    name: TextFilterParam = None,
-    bank: TextFilterParam = None,
-    bank_row_number: BankRowNumberFilterParam = None,
     page: PageParam = DEFAULT_PAGE,
     limit: LimitParam = DEFAULT_LIMIT,
     session: Session = Depends(get_db_session),
@@ -60,14 +56,7 @@ def get_nxpayout_results(
 
     internal_status = PAYOUT_FRONTEND_STATUS_MAP[status]
 
-    filters = ResultSearchFilters(
-        reference=reference,
-        amount=amount,
-        name=name,
-        bank=bank,
-        bank_row_number=bank_row_number,
-        search=search,
-    )
+    filters = ResultSearchFilters(search=search)
 
     total = count_nxpayout_results(session, job_id, internal_status, filters)
 
@@ -96,6 +85,7 @@ def get_nxpayout_results(
         "items": [serialize_result(row) for row in rows],
     }
 
+
 @router.get("/api/reconciliation/{job_id}/nxpayouts/export")
 def export_nxpayout_results(
     job_id: uuid.UUID,
@@ -115,4 +105,3 @@ def export_nxpayout_results(
         ),
         build_export_filename("nxpayouts", status, job_id),
     )
-

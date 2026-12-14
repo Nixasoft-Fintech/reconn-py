@@ -45,11 +45,6 @@ def get_upi_payout_results(
     job_id: uuid.UUID,
     status: PayoutResultStatus = Query(...),
     search: TextFilterParam = None,
-    reference: TextFilterParam = None,
-    amount: AmountFilterParam = None,
-    name: TextFilterParam = None,
-    bank: TextFilterParam = None,
-    bank_row_number: BankRowNumberFilterParam = None,
     page: PageParam = DEFAULT_PAGE,
     limit: LimitParam = DEFAULT_LIMIT,
     session: Session = Depends(get_db_session),
@@ -61,14 +56,7 @@ def get_upi_payout_results(
 
     internal_status = PAYOUT_FRONTEND_STATUS_MAP[status]
 
-    filters = ResultSearchFilters(
-        reference=reference,
-        amount=amount,
-        name=name,
-        bank=bank,
-        bank_row_number=bank_row_number,
-        search=search,
-    )
+    filters = ResultSearchFilters(search=search)
 
     total = count_upi_payout_results(session, job_id, internal_status, filters)
 
@@ -96,7 +84,6 @@ def get_upi_payout_results(
         "has_previous": page > 1,
         "items": [serialize_result(row) for row in rows],
     }
-
 
 @router.get("/api/reconciliation/{job_id}/upi-payouts/export")
 def export_upi_payout_results(
