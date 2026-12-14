@@ -1,5 +1,5 @@
 from __future__ import annotations
-from asyncio.log import logger
+import logging
 import time
 import threading
 from sqlalchemy import text
@@ -22,11 +22,12 @@ from app.db_models import (
     UnmatchedBankTransaction,
 )
 from app.models.reconciliation import ReconciliationOutput
-import logging
 from app.services.failure_classifier import classify_failure
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 from app.services.retention import calculate_expiry_date
+
+logger = logging.getLogger(__name__)
 
 retry_outputs = {}
 _job_locks = {}
@@ -125,6 +126,33 @@ def build_frontend_summary(output: ReconciliationOutput) -> dict[str, Any]:
             "unmatched_records": 0,
             "unmatched_amount": Decimal("0"),
         },
+        "payout": {
+            "total_records": 0,
+            "matched_records": 0,
+            "matched_amount": Decimal("0"),
+            "unmatched_records": 0,
+            "unmatched_amount": Decimal("0"),
+            "excluded_records": 0,
+            "excluded_amount": Decimal("0"),
+        },
+        "nxpayout": {
+            "total_records": 0,
+            "matched_records": 0,
+            "matched_amount": Decimal("0"),
+            "unmatched_records": 0,
+            "unmatched_amount": Decimal("0"),
+            "excluded_records": 0,
+            "excluded_amount": Decimal("0"),
+        },
+        "upi_payout": {
+            "total_records": 0,
+            "matched_records": 0,
+            "matched_amount": Decimal("0"),
+            "unmatched_records": 0,
+            "unmatched_amount": Decimal("0"),
+            "excluded_records": 0,
+            "excluded_amount": Decimal("0"),
+        },
     }
 
     total_matched_amount = Decimal("0")
@@ -145,11 +173,19 @@ def build_frontend_summary(output: ReconciliationOutput) -> dict[str, Any]:
             item["matched_amount"] += source_amount
             total_matched_amount += source_amount
 
-        elif status == "NOT_FOUND":
+        elif status == "NOT_FOUND" or (
+            source_type in {"payout", "nxpayout", "upi_payout"}
+            and status not in {"MATCHED", "EXCLUDED_BY_STATUS"}
+        ):
             item["unmatched_records"] += 1
             item["unmatched_amount"] += source_amount
 
-        elif status == "EXCLUDED_BY_STATUS" and source_type == "fund_request":
+        elif status == "EXCLUDED_BY_STATUS" and source_type in {
+            "fund_request",
+            "payout",
+            "nxpayout",
+            "upi_payout",
+        }:
             item["excluded_records"] += 1
             item["excluded_amount"] += source_amount
 
@@ -177,6 +213,15 @@ def build_frontend_summary(output: ReconciliationOutput) -> dict[str, Any]:
         "va_transaction": {
             **stats["va_transaction"],
         },
+        "payout": {
+            **stats["payout"],
+        },
+        "nxpayout": {
+            **stats["nxpayout"],
+        },
+        "upi_payout": {
+            **stats["upi_payout"],
+        },
         "unmatched_bank": {
             "total_records": len(output.unmatched_bank_rows),
             "total_amount": money(unmatched_bank_amount),
@@ -184,7 +229,13 @@ def build_frontend_summary(output: ReconciliationOutput) -> dict[str, Any]:
     }
 
     # Convert Decimal amounts to JSON-compatible numbers.
-    for source_type in ("fund_request", "va_transaction"):
+    for source_type in (
+        "fund_request",
+        "va_transaction",
+        "payout",
+        "nxpayout",
+        "upi_payout",
+    ):
         for key, value in summary[source_type].items():
             if isinstance(value, Decimal):
                 summary[source_type][key] = money(value)
@@ -320,8 +371,9 @@ def _build_unmatched_bank_record(
 def create_pending_job(
     *,
     user_id: uuid.UUID,
-    fund_request_filename: str | None,
-    va_transaction_filename: str | None,
+    fund_request_filename: str | None = None,
+    va_transaction_filename: str | None = None,
+    organization_report_filename: str | None = None,
     bank_files: list[dict[str, Any]],
     output: ReconciliationOutput,
 ) -> uuid.UUID:
@@ -343,6 +395,7 @@ def create_pending_job(
             status="PENDING",
             fund_request_filename=fund_request_filename,
             va_transaction_filename=va_transaction_filename,
+            organization_report_filename=organization_report_filename,
             bank_files=_json_safe(bank_files),
             created_at=created_at,
             expires_at=expires_at,
@@ -365,6 +418,9 @@ def create_pending_job(
                     {
                         "fund_request": frontend_summary["fund_request"],
                         "va_transaction": frontend_summary["va_transaction"],
+                        "payout": frontend_summary["payout"],
+                        "nxpayout": frontend_summary["nxpayout"],
+                        "upi_payout": frontend_summary["upi_payout"],
                     }
                 ),
                 summary_data=_json_safe(frontend_summary),
@@ -390,6 +446,14 @@ def _record_values(records):
 
 
 def _save_batch_with_retry(model, records, conflict_columns, conflict_condition):
+    batch_start = time.perf_counter()
+    table_name = model.__tablename__
+
+    logger.info(
+        "Database batch started | table=%s | rows=%d",
+        table_name,
+        len(records),
+    )
     if not records:
         return
 
@@ -409,6 +473,13 @@ def _save_batch_with_retry(model, records, conflict_columns, conflict_condition)
         try:
             with SessionLocal.begin() as session:
                 session.execute(statement)
+            logger.info(
+                "Database batch saved | table=%s | rows=%d | attempt=%d | duration=%.2fs",
+                table_name,
+                len(records),
+                attempt,
+                time.perf_counter() - batch_start,
+            )
 
             if attempt > 1:
                 logger.info(
@@ -436,6 +507,14 @@ def save_reconciliation(
     output: ReconciliationOutput,
 ) -> None:
     """Persist results in retry-safe, independently committed batches."""
+    persistence_start = time.perf_counter()
+
+    logger.info(
+        "Persistence started | job_id=%s | source_results=%d | unmatched_bank_rows=%d",
+        job_id,
+        len(output.results),
+        len(output.unmatched_bank_rows),
+    )
 
     lock = get_job_lock(job_id)
 
@@ -454,6 +533,11 @@ def save_reconciliation(
             job.status = "SAVING"
             job.failure_code = None
             job.failure_message = None
+
+            logger.info(
+                "Job status changed to SAVING | job_id=%s",
+                job_id,
+            )
 
         batch_size = 1000
 
@@ -488,16 +572,16 @@ def save_reconciliation(
                 text("source_row_number IS NOT NULL"),
             )
 
-        # Save only unmatched credit bank transactions.
+        logger.info(
+            "Reconciliation results persistence completed | job_id=%s | rows=%d",
+            job_id,
+            len(output.results),
+        )
+
+        # Save all unmatched bank transactions (credit and debit).
         unmatched_batch = []
 
         for bank in output.unmatched_bank_rows:
-            debit, credit = _bank_debit_credit(bank)
-
-            # Skip debit and unidentified transactions.
-            if credit is None:
-                continue
-
             unmatched_batch.append(_build_unmatched_bank_record(job_id, bank))
 
             if len(unmatched_batch) >= batch_size:
@@ -530,6 +614,12 @@ def save_reconciliation(
                 ),
             )
 
+        logger.info(
+            "Unmatched bank persistence completed | job_id=%s | rows=%d",
+            job_id,
+            len(output.unmatched_bank_rows),
+        )
+
         # Mark completed only after every batch is persisted.
         with SessionLocal.begin() as session:
             job = session.get(ReconciliationJob, job_id)
@@ -544,6 +634,12 @@ def save_reconciliation(
 
         # Remove cached output only after successful completion.
         retry_outputs.pop(job_id, None)
+
+        logger.info(
+            "Persistence fully completed | job_id=%s | duration=%.2fs",
+            job_id,
+            time.perf_counter() - persistence_start,
+        )
 
 
 def save_reconciliation_background(

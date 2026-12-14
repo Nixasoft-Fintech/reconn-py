@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from app.core.file_reader import BankStatementReadResult
+from app.utils.file_reader import BankStatementReadResult
 from app.adapters.bank_statement_adapter import (
     normalize_bank_statement,
 )

@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from app.core.normalizer import normalize_reference, normalize_user, parse_amount, parse_datetime
+from app.utils.normalizer import normalize_reference, normalize_user, parse_amount, parse_datetime
 
 
 def test_reference_normalization_preserves_meaningful_characters():

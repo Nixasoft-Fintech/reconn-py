@@ -15,7 +15,7 @@ if str(BASE_DIR) not in sys.path:
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.core.file_reader import read_bank_statement_file
+from app.utils.file_reader import read_bank_statement_file
 from app.adapters.bank_statement_adapter import normalize_bank_statement
 
 UPLOAD_DIR = BASE_DIR / "uploads"

@@ -1,4 +1,4 @@
-from app.core.reference_extractor import (
+from app.utils.reference_extractor import (
     extract_reference_candidates,
     normalize_reference,
 )

@@ -11,12 +11,24 @@ from app.utils.normalizer import normalize_reference
 from app.models.bank_transaction import BankTransaction
 from app.models.reconciliation import MatchResult, ReconciliationOutput
 from app.models.transaction import SourceTransaction
+import logging
+from time import perf_counter
+
+logger = logging.getLogger(__name__)
 
 FUND_REQUEST_SOURCE_TYPE = "fund_request"
 VA_TRANSACTION_SOURCE_TYPE = "va_transaction"
 
 FUND_REQUEST_ALLOWED_STATUS = "approved"
 VA_TRANSACTION_ALLOWED_STATUS = "success"
+PAYOUT_SOURCE_TYPES = {
+    "payout",
+    "nxpayout",
+    "upi_payout",
+}
+
+PAYOUT_ALLOWED_STATUS = "success"
+PAYOUT_ALLOWED_DIRECTION = "debit"
 
 # These are legal/company suffixes, not business identity words.
 LEGAL_SUFFIXES = {
@@ -143,6 +155,42 @@ def _is_bank_credit(bank: BankTransaction) -> bool:
 
     if bank.signed_amount is not None:
         return bank.signed_amount > Decimal("0")
+
+    return False
+
+
+def _is_bank_debit(bank: BankTransaction) -> bool:
+    """Identify debit rows; credits and unknown directions are excluded."""
+    direction = (bank.direction or "").strip().upper()
+
+    debit_values = {
+        "DEBIT",
+        "DR",
+        "D",
+        "WITHDRAWAL",
+        "OUTFLOW",
+        "MONEY OUT",
+        "DEBITED",
+    }
+
+    credit_values = {
+        "CREDIT",
+        "CR",
+        "C",
+        "DEPOSIT",
+        "INFLOW",
+        "MONEY IN",
+        "CREDITED",
+    }
+
+    if direction in debit_values:
+        return True
+
+    if direction in credit_values:
+        return False
+
+    if bank.signed_amount is not None:
+        return bank.signed_amount < Decimal("0")
 
     return False
 
@@ -606,6 +654,465 @@ def _reconcile_va_transactions(
     return results
 
 
+def _reconcile_payout_transactions(
+    sources: list[SourceTransaction],
+    bank: list[BankTransaction],
+    allocated: set[int],
+) -> list[MatchResult]:
+    """Match successful debit payout transactions using bank-specific rules."""
+
+    results: list[MatchResult] = []
+
+    payout_sources = [
+        source
+        for source in sources
+        if (source.source_type or "").strip().casefold() in PAYOUT_SOURCE_TYPES
+    ]
+
+    # Build lookup indexes once instead of scanning every bank row
+    # for every payout source.
+    cub_by_utr: dict[str, list[int]] = defaultdict(list)
+    nexasoft_by_utr: dict[str, list[int]] = defaultdict(list)
+    other_bank_by_reference: dict[str, list[int]] = defaultdict(list)
+
+    special_bank_formats = {"cub", "nexasoft"}
+
+    only_special_banks = bool(bank) and all(
+        (item.bank_format or "").strip().casefold() in special_bank_formats
+        for item in bank
+    )
+
+    for index, bank_item in enumerate(bank):
+        bank_format = (bank_item.bank_format or "").strip().casefold()
+
+        if bank_format == "cub":
+            # CUB: only debit transactions are eligible.
+            if _is_bank_debit(bank_item) and bank_item.utr:
+                bank_utr = normalize_reference(bank_item.utr)
+                if bank_utr:
+                    cub_by_utr[bank_utr].append(index)
+
+        elif bank_format == "nexasoft":
+            # NEXASOFT: direction is not checked.
+            if bank_item.utr:
+                bank_utr = normalize_reference(bank_item.utr)
+                if bank_utr:
+                    nexasoft_by_utr[bank_utr].append(index)
+
+        else:
+            # Other banks: preserve debit + reference matching.
+            if _is_bank_debit(bank_item):
+                for reference in _bank_references(bank_item):
+                    other_bank_by_reference[reference].append(index)
+
+    for source in payout_sources:
+        source_type = (source.source_type or "").strip().casefold()
+        status = (source.status or "").strip().casefold()
+        direction = (
+            (source.raw_data.get("_transaction_direction") or "").strip().casefold()
+        )
+
+        # Only successful debit source transactions are eligible.
+        if status != PAYOUT_ALLOWED_STATUS or direction != PAYOUT_ALLOWED_DIRECTION:
+            results.append(
+                MatchResult(
+                    source=source,
+                    bank=None,
+                    final_status="EXCLUDED_BY_STATUS",
+                    reference_status="NOT_USED",
+                    amount_status="NOT_CHECKED",
+                    user_status="NOT_USED",
+                    date_status="NOT_USED",
+                    exception_reason=(
+                        f"{source_type} transaction is not a successful debit."
+                    ),
+                )
+            )
+            continue
+
+        if source.amount is None:
+            results.append(
+                MatchResult(
+                    source=source,
+                    bank=None,
+                    final_status="INVALID_SOURCE_RECORD",
+                    reference_status="NOT_CHECKED",
+                    amount_status="INVALID_SOURCE_AMOUNT",
+                    user_status="NOT_USED",
+                    date_status="NOT_USED",
+                    exception_reason="Payout transaction amount is missing.",
+                )
+            )
+            continue
+
+        references = _source_references(source)
+        source_utr = normalize_reference(source.utr) if source.utr else ""
+
+        if not references:
+            results.append(
+                MatchResult(
+                    source=source,
+                    bank=None,
+                    final_status="MISSING_REFERENCE",
+                    reference_status="MISSING",
+                    amount_status="NOT_CHECKED",
+                    user_status="NOT_USED",
+                    date_status="NOT_USED",
+                    exception_reason="Payout transaction reference is missing.",
+                )
+            )
+            continue
+
+        # Apply bank-specific reference matching.
+        # Retrieve candidates directly from the prebuilt indexes.
+        candidate_indices: set[int] = set()
+
+        if source_utr:
+            candidate_indices.update(cub_by_utr.get(source_utr, []))
+            candidate_indices.update(nexasoft_by_utr.get(source_utr, []))
+
+        # Other banks continue using exact reference matching.
+        for reference in references:
+            candidate_indices.update(other_bank_by_reference.get(reference, []))
+
+        # Preserve original bank-row order.
+        candidates = sorted(candidate_indices)
+
+        if not candidates:
+
+            missing_utr_for_special_bank = not source_utr and only_special_banks
+
+            results.append(
+                MatchResult(
+                    source=source,
+                    bank=None,
+                    final_status=(
+                        "MISSING_REFERENCE"
+                        if missing_utr_for_special_bank
+                        else "NOT_FOUND"
+                    ),
+                    reference_status=(
+                        "MISSING" if missing_utr_for_special_bank else "NOT_FOUND"
+                    ),
+                    amount_status="NOT_CHECKED",
+                    user_status="NOT_USED",
+                    date_status="NOT_USED",
+                    exception_reason=(
+                        "Payout UTR is missing."
+                        if missing_utr_for_special_bank
+                        else "No bank transaction with an exact reference match was found."
+                    ),
+                )
+            )
+            continue
+
+        # Separate candidates by bank profile.
+        cub_candidates = [
+            index
+            for index in candidates
+            if (bank[index].bank_format or "").strip().casefold() == "cub"
+        ]
+
+        nexasoft_candidates = [
+            index
+            for index in candidates
+            if (bank[index].bank_format or "").strip().casefold() == "nexasoft"
+        ]
+
+        # ---------------------------------------------------------
+        # 1. NEXASOFT FIRST: UTR + PROCESSED + exact amount
+        # ---------------------------------------------------------
+        nexasoft_failure = None
+
+        if nexasoft_candidates:
+            processed_candidates = [
+                index
+                for index in nexasoft_candidates
+                if str(bank[index].raw_data.get("Transaction Status", ""))
+                .strip()
+                .upper()
+                == "PROCESSED"
+            ]
+
+            if not processed_candidates:
+                nexasoft_failure = MatchResult(
+                    source=source,
+                    bank=None,
+                    final_status="NOT_FOUND",
+                    reference_status="MATCH",
+                    amount_status="NOT_CHECKED",
+                    user_status="NOT_USED",
+                    date_status="NOT_USED",
+                    exception_reason=(
+                        "Reference matched, but no NEXASOFT transaction "
+                        "has PROCESSED status."
+                    ),
+                )
+
+            else:
+                valid_amount_candidates = [
+                    index
+                    for index in processed_candidates
+                    if bank[index].amount is not None
+                ]
+
+                if not valid_amount_candidates:
+                    nexasoft_failure = MatchResult(
+                        source=source,
+                        bank=None,
+                        final_status="INVALID_BANK_RECORD",
+                        reference_status="MATCH",
+                        amount_status="INVALID_BANK_AMOUNT",
+                        user_status="NOT_USED",
+                        date_status="NOT_USED",
+                        exception_reason=(
+                            "Processed NEXASOFT reference matched, "
+                            "but bank amount is missing."
+                        ),
+                    )
+
+                else:
+                    amount_matches = [
+                        index
+                        for index in valid_amount_candidates
+                        if bank[index].amount == source.amount
+                    ]
+
+                    available_amount_matches = [
+                        index for index in amount_matches if index not in allocated
+                    ]
+
+                    if len(available_amount_matches) > 1:
+                        results.append(
+                            MatchResult(
+                                source=source,
+                                bank=None,
+                                final_status="AMBIGUOUS",
+                                reference_status="MATCH",
+                                amount_status="MATCH",
+                                user_status="NOT_USED",
+                                date_status="NOT_USED",
+                                exception_reason=(
+                                    "Multiple available processed NEXASOFT "
+                                    "transactions match the payout UTR and amount."
+                                ),
+                            )
+                        )
+                        continue
+
+                    if len(available_amount_matches) == 1:
+                        selected_index = available_amount_matches[0]
+                        allocated.add(selected_index)
+
+                        results.append(
+                            MatchResult(
+                                source=source,
+                                bank=bank[selected_index],
+                                final_status="MATCHED",
+                                reference_status="MATCH",
+                                amount_status="MATCH",
+                                user_status="NOT_USED",
+                                date_status="NOT_USED",
+                            )
+                        )
+                        continue
+
+                    if amount_matches:
+                        # Matching NEXASOFT rows exist, but they have
+                        # already been allocated. Try the CUB alternative.
+                        nexasoft_failure = MatchResult(
+                            source=source,
+                            bank=None,
+                            final_status="AMBIGUOUS",
+                            reference_status="MATCH",
+                            amount_status="MATCH",
+                            user_status="NOT_USED",
+                            date_status="NOT_USED",
+                            exception_reason=(
+                                "Matching NEXASOFT bank transaction "
+                                "has already been allocated."
+                            ),
+                        )
+                    else:
+                        nexasoft_failure = MatchResult(
+                            source=source,
+                            bank=None,
+                            final_status="AMOUNT_MISMATCH",
+                            reference_status="MATCH",
+                            amount_status="MISMATCH",
+                            user_status="NOT_USED",
+                            date_status="NOT_USED",
+                            exception_reason=(
+                                "NEXASOFT payout UTR and status matched, "
+                                "but the amount is not equal."
+                            ),
+                        )
+
+        # ---------------------------------------------------------
+        # 2. CUB SECOND: UTR + debit only; ignore amount
+        # ---------------------------------------------------------
+        if cub_candidates:
+            available_cub_candidates = [
+                index for index in cub_candidates if index not in allocated
+            ]
+
+            if len(available_cub_candidates) > 1:
+                results.append(
+                    MatchResult(
+                        source=source,
+                        bank=None,
+                        final_status="AMBIGUOUS",
+                        reference_status="MATCH",
+                        amount_status="NOT_CHECKED",
+                        user_status="NOT_USED",
+                        date_status="NOT_USED",
+                        exception_reason=(
+                            "Multiple available CUB bank debits "
+                            "match the payout UTR."
+                        ),
+                    )
+                )
+                continue
+
+            if len(available_cub_candidates) == 1:
+                selected_index = available_cub_candidates[0]
+                allocated.add(selected_index)
+
+                results.append(
+                    MatchResult(
+                        source=source,
+                        bank=bank[selected_index],
+                        final_status="MATCHED",
+                        reference_status="MATCH",
+                        amount_status="NOT_CHECKED",
+                        user_status="NOT_USED",
+                        date_status="NOT_USED",
+                    )
+                )
+                continue
+
+            # CUB candidates exist, but all are already allocated.
+            if not available_cub_candidates:
+                results.append(
+                    MatchResult(
+                        source=source,
+                        bank=None,
+                        final_status="AMBIGUOUS",
+                        reference_status="MATCH",
+                        amount_status="NOT_CHECKED",
+                        user_status="NOT_USED",
+                        date_status="NOT_USED",
+                        exception_reason=(
+                            "Matching CUB bank transaction "
+                            "has already been allocated."
+                        ),
+                    )
+                )
+                continue
+
+        # If neither bank produced a valid match, preserve the
+        # NEXASOFT-specific failure reason.
+        if nexasoft_failure is not None:
+            results.append(nexasoft_failure)
+            continue
+
+        # Other banks: preserve existing exact-reference + exact-amount logic.
+        valid_amount_candidates = [
+            index for index in candidates if bank[index].amount is not None
+        ]
+
+        amount_matches = [
+            index
+            for index in valid_amount_candidates
+            if bank[index].amount == source.amount
+        ]
+
+        if len(amount_matches) > 1:
+            results.append(
+                MatchResult(
+                    source=source,
+                    bank=None,
+                    final_status="AMBIGUOUS",
+                    reference_status="MATCH",
+                    amount_status="MATCH",
+                    user_status="NOT_USED",
+                    date_status="NOT_USED",
+                    exception_reason=(
+                        "Multiple bank transactions match the payout "
+                        "reference and amount."
+                    ),
+                )
+            )
+            continue
+
+        if len(amount_matches) == 1:
+            selected_index = amount_matches[0]
+
+            if selected_index in allocated:
+                results.append(
+                    MatchResult(
+                        source=source,
+                        bank=None,
+                        final_status="AMBIGUOUS",
+                        reference_status="MATCH",
+                        amount_status="MATCH",
+                        user_status="NOT_USED",
+                        date_status="NOT_USED",
+                        exception_reason=(
+                            "Matching bank transaction has already " "been allocated."
+                        ),
+                    )
+                )
+                continue
+
+            allocated.add(selected_index)
+
+            results.append(
+                MatchResult(
+                    source=source,
+                    bank=bank[selected_index],
+                    final_status="MATCHED",
+                    reference_status="MATCH",
+                    amount_status="MATCH",
+                    user_status="NOT_USED",
+                    date_status="NOT_USED",
+                )
+            )
+            continue
+
+        if not valid_amount_candidates:
+            results.append(
+                MatchResult(
+                    source=source,
+                    bank=None,
+                    final_status="INVALID_BANK_RECORD",
+                    reference_status="MATCH",
+                    amount_status="INVALID_BANK_AMOUNT",
+                    user_status="NOT_USED",
+                    date_status="NOT_USED",
+                    exception_reason=("Reference matched, but bank amount is missing."),
+                )
+            )
+            continue
+
+        results.append(
+            MatchResult(
+                source=source,
+                bank=None,
+                final_status="AMOUNT_MISMATCH",
+                reference_status="MATCH",
+                amount_status="MISMATCH",
+                user_status="NOT_USED",
+                date_status="NOT_USED",
+                exception_reason=(
+                    "Bank reference matched, but the amount is not equal."
+                ),
+            )
+        )
+
+    return results
+
+
 def _build_summary(
     results: list[MatchResult],
     bank: list[BankTransaction],
@@ -687,37 +1194,109 @@ def reconcile_transactions(
     config: MatchingConfig | None = None,
 ) -> ReconciliationOutput:
     """
-    Reconcile Fund Request and VA Transaction reports against bank statements.
-
-    Fund Request:
-      - approved status
-      - exact amount
-      - flexible party-name match
-      - first available bank credit in statement order
-
-    VA Transaction:
-      - success status
-      - exact or strong partial reference
-      - exact amount
-      - duplicate and ambiguity detection
-
-    A bank row can be allocated to at most one source record across both flows.
+    Reconcile source transactions against bank statements.
+    Matching rules remain unchanged; this version adds timing logs.
     """
+    total_start = perf_counter()
+
     config = config or MatchingConfig()
     sources = list(source_transactions)
     bank = list(bank_transactions)
 
+    source_counts = Counter(
+        (source.source_type or "").strip().casefold() for source in sources
+    )
+
+    logger.info(
+        "Matching started | sources=%d | bank_rows=%d | source_breakdown=%s",
+        len(sources),
+        len(bank),
+        dict(source_counts),
+    )
+
     allocated: set[int] = set()
 
-    # The API supplies Fund Request records before VA records. Keep the flows
-    # separate while sharing allocation state so a bank row cannot be reused.
+    # 1. Fund Request matching
+    stage_start = perf_counter()
+    logger.info(
+        "Fund Request matching started | source_rows=%d | bank_rows=%d",
+        source_counts.get(FUND_REQUEST_SOURCE_TYPE, 0),
+        len(bank),
+    )
+
     fund_results = _reconcile_fund_requests(sources, bank, config, allocated)
+
+    logger.info(
+        "Fund Request matching completed | duration=%.2fs | results=%d",
+        perf_counter() - stage_start,
+        len(fund_results),
+    )
+
+    # 2. VA Transaction matching
+    stage_start = perf_counter()
+    logger.info(
+        "VA Transaction matching started | source_rows=%d | bank_rows=%d",
+        source_counts.get(VA_TRANSACTION_SOURCE_TYPE, 0),
+        len(bank),
+    )
+
     va_results = _reconcile_va_transactions(sources, bank, config, allocated)
 
-    results = fund_results + va_results
+    logger.info(
+        "VA Transaction matching completed | duration=%.2fs | results=%d",
+        perf_counter() - stage_start,
+        len(va_results),
+    )
+
+    # 3. Payout matching
+    payout_count = sum(
+        source_counts.get(source_type, 0) for source_type in PAYOUT_SOURCE_TYPES
+    )
+
+    stage_start = perf_counter()
+    logger.info(
+        "Payout matching started | source_rows=%d | bank_rows=%d",
+        payout_count,
+        len(bank),
+    )
+
+    payout_results = _reconcile_payout_transactions(
+        sources,
+        bank,
+        allocated,
+    )
+
+    logger.info(
+        "Payout matching completed | duration=%.2fs | results=%d",
+        perf_counter() - stage_start,
+        len(payout_results),
+    )
+
+    # 4. Build results and summary
+    stage_start = perf_counter()
+
+    results = fund_results + va_results + payout_results
+
+    logger.info(
+        "Building reconciliation summary started | results=%d",
+        len(results),
+    )
+
     summary = _build_summary(results, bank, allocated)
 
     unmatched_bank = [item for index, item in enumerate(bank) if index not in allocated]
+
+    logger.info(
+        "Summary generation completed | duration=%.2fs",
+        perf_counter() - stage_start,
+    )
+
+    logger.info(
+        "Matching fully completed | total_duration=%.2fs | matched=%d | unmatched_bank=%d",
+        perf_counter() - total_start,
+        summary["matched_count"],
+        len(unmatched_bank),
+    )
 
     return ReconciliationOutput(
         results=results,
@@ -725,4 +1304,3 @@ def reconcile_transactions(
         unmatched_bank_rows=unmatched_bank,
         summary=summary,
     )
-

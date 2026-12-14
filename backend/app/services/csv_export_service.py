@@ -28,6 +28,9 @@ from app.services.reconciliation.query import (
     iter_matched_bank_transactions,
     iter_unmatched_bank_transactions,
     iter_va_transaction_results,
+    iter_payout_results,
+    iter_nxpayout_results,
+    iter_upi_payout_results,
 )
 
 Column = tuple[str, Callable[[Any], Any]]
@@ -162,6 +165,32 @@ BANK_UNMATCHED_COLUMNS: tuple[Column, ...] = (
     ("Exception Reason", lambda row: None),
 )
 
+PAYOUT_COLUMNS: tuple[Column, ...] = (
+    ("Transaction ID", lambda row: row.source_transaction_id),
+    ("Source Row Number", lambda row: row.source_row_number),
+    ("Customer / User Name", lambda row: row.source_user),
+    ("Amount", lambda row: row.source_amount),
+    ("Reference Number", lambda row: row.source_reference),
+    ("UTR", lambda row: row.source_utr),
+    ("Transaction Date", lambda row: row.source_date),
+    ("Source Bank", lambda row: row.source_bank),
+    ("Payment Mode", lambda row: row.source_payment_mode),
+    ("Source Status", lambda row: row.source_status),
+    ("Bank Transaction Row Number", lambda row: row.bank_row_number),
+    ("Bank Name", lambda row: row.bank_name),
+    ("Bank Amount", lambda row: row.bank_amount),
+    ("Bank Transaction Date", lambda row: row.bank_date),
+    ("Bank Reference", lambda row: row.bank_reference),
+    ("Bank UTR", lambda row: row.bank_utr),
+    ("Bank Narration", lambda row: row.bank_narration),
+    ("Bank Account Number", lambda row: row.bank_account_number),
+    ("Match Status", lambda row: row.final_status),
+    ("Reference Status", lambda row: row.reference_status),
+    ("Amount Status", lambda row: row.amount_status),
+    ("User Status", lambda row: row.user_status),
+    ("Date Status", lambda row: row.date_status),
+    ("Exception Reason", lambda row: row.exception_reason),
+)
 
 def _format_value(value: Any) -> str:
     """Convert a persisted value into a safe CSV cell.
@@ -224,9 +253,7 @@ def _stream_csv(
 
     with Session(bind=bind) as session:
         for row in fetch_rows(session):
-            writer.writerow(
-                [_format_value(extract(row)) for _, extract in columns]
-            )
+            writer.writerow([_format_value(extract(row)) for _, extract in columns])
 
             if buffer.tell() >= CSV_CHUNK_SIZE:
                 yield buffer.getvalue()
@@ -285,6 +312,58 @@ def va_transaction_csv(
         ),
     )
 
+def payout_csv(
+    bind: Bind,
+    job_id: Any,
+    internal_status: str | tuple[str, ...],
+) -> Iterator[str]:
+    """Stream the complete Payout export for one job and status."""
+
+    return _stream_csv(
+        bind,
+        PAYOUT_COLUMNS,
+        lambda session: iter_payout_results(
+            session,
+            job_id,
+            internal_status,
+        ),
+    )
+
+
+def nxpayout_csv(
+    bind: Bind,
+    job_id: Any,
+    internal_status: str | tuple[str, ...],
+) -> Iterator[str]:
+    """Stream the complete NXPayout export for one job and status."""
+
+    return _stream_csv(
+        bind,
+        PAYOUT_COLUMNS,
+        lambda session: iter_nxpayout_results(
+            session,
+            job_id,
+            internal_status,
+        ),
+    )
+
+
+def upi_payout_csv(
+    bind: Bind,
+    job_id: Any,
+    internal_status: str | tuple[str, ...],
+) -> Iterator[str]:
+    """Stream the complete UPI Payout export for one job and status."""
+
+    return _stream_csv(
+        bind,
+        PAYOUT_COLUMNS,
+        lambda session: iter_upi_payout_results(
+            session,
+            job_id,
+            internal_status,
+        ),
+    )
 
 def bank_matched_csv(
     bind: Bind,

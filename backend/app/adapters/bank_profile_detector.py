@@ -68,6 +68,7 @@ BANK_PROFILES = {
             "transaction_date": "Txn Date",
             "value_date": "Value Date",
             "reference_number": "Merchant Ref",
+            "utr": "Ref Id (UTR)",
             "narration": "Narrations",
             "debit_amount": "Debit",
             "credit_amount": "Credit",
@@ -110,6 +111,21 @@ BANK_PROFILES = {
             "balance": "Balance",
         },
     },
+    "nexasoft": {
+        "required": {
+            "transaction utr",
+            "transaction status",
+            "transaction amount",
+        },
+        "mapping": {
+            "utr": "Transaction UTR",
+            "reference_number": "Corporate Ref No",
+            "status": "Transaction Status",
+            "amount": "Transaction Amount",
+            "narration": "Beneficiary Name",
+            "transaction_date": "Creation Date",
+        },
+    },
 }
 
 
@@ -144,6 +160,7 @@ def detect_bank_profile(frame: pd.DataFrame) -> BankProfile:
                     "kotak": "Kotak Mahindra Bank",
                     "indusind": "IndusInd Bank",
                     "cub": "City Union Bank",
+                    "nexasoft": "NEXASOFT",
                 }[profile_name],
                 bank_format=profile_name,
                 mapping=mapping,

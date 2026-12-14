@@ -27,6 +27,9 @@ from app.db_models import (
 FUND_REQUEST_SOURCE_TYPE = "fund_request"
 VA_TRANSACTION_SOURCE_TYPE = "va_transaction"
 COMPLETED_JOB_STATUS = "COMPLETED"
+PAYOUT_SOURCE_TYPE = "payout"
+NXPAYOUT_SOURCE_TYPE = "nxpayout"
+UPI_PAYOUT_SOURCE_TYPE = "upi_payout"
 
 # Exports stream rows in batches instead of loading the complete result set
 # into memory.  The value only controls how many rows are fetched per database
@@ -241,7 +244,7 @@ def get_reconciliation_job(
 def _source_result_filters(
     job_id: uuid.UUID,
     source_type: str,
-    internal_status: str,
+    internal_status: str | tuple[str, ...],
     search: ResultSearchFilters | None = None,
 ) -> tuple:
     """Return the filters shared by counting and listing source results."""
@@ -268,7 +271,7 @@ def _count_source_results(
     session: Session,
     job_id: uuid.UUID,
     source_type: str,
-    internal_status: str,
+    internal_status: str | tuple[str, ...],
     search: ResultSearchFilters | None = None,
 ) -> int:
     statement = (
@@ -291,7 +294,7 @@ def _list_source_results(
     session: Session,
     job_id: uuid.UUID,
     source_type: str,
-    internal_status: str,
+    internal_status: str | tuple[str, ...],
     *,
     search: ResultSearchFilters | None = None,
     offset: int = 0,
@@ -400,6 +403,111 @@ def list_va_transaction_results(
         session,
         job_id,
         VA_TRANSACTION_SOURCE_TYPE,
+        internal_status,
+        search=search,
+        offset=offset,
+        limit=limit,
+    )
+
+
+def count_payout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str | tuple[str, ...],
+    search: ResultSearchFilters | None = None,
+) -> int:
+    return _count_source_results(
+        session,
+        job_id,
+        PAYOUT_SOURCE_TYPE,
+        internal_status,
+        search,
+    )
+
+
+def list_payout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str | tuple[str, ...],
+    *,
+    search: ResultSearchFilters | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+) -> list[ReconciliationResult]:
+    return _list_source_results(
+        session,
+        job_id,
+        PAYOUT_SOURCE_TYPE,
+        internal_status,
+        search=search,
+        offset=offset,
+        limit=limit,
+    )
+
+
+def count_nxpayout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str | tuple[str, ...],
+    search: ResultSearchFilters | None = None,
+) -> int:
+    return _count_source_results(
+        session,
+        job_id,
+        NXPAYOUT_SOURCE_TYPE,
+        internal_status,
+        search,
+    )
+
+
+def list_nxpayout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str | tuple[str, ...],
+    *,
+    search: ResultSearchFilters | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+) -> list[ReconciliationResult]:
+    return _list_source_results(
+        session,
+        job_id,
+        NXPAYOUT_SOURCE_TYPE,
+        internal_status,
+        search=search,
+        offset=offset,
+        limit=limit,
+    )
+
+
+def count_upi_payout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str | tuple[str, ...],
+    search: ResultSearchFilters | None = None,
+) -> int:
+    return _count_source_results(
+        session,
+        job_id,
+        UPI_PAYOUT_SOURCE_TYPE,
+        internal_status,
+        search,
+    )
+
+
+def list_upi_payout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str | tuple[str, ...],
+    *,
+    search: ResultSearchFilters | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+) -> list[ReconciliationResult]:
+    return _list_source_results(
+        session,
+        job_id,
+        UPI_PAYOUT_SOURCE_TYPE,
         internal_status,
         search=search,
         offset=offset,
@@ -576,6 +684,9 @@ def list_unmatched_bank_transactions(
 HISTORY_SOURCE_TYPES = (
     FUND_REQUEST_SOURCE_TYPE,
     VA_TRANSACTION_SOURCE_TYPE,
+    "payout",
+    "nxpayout",
+    "upi_payout",
 )
 
 
@@ -846,6 +957,7 @@ def _serialize_history_job(
         "processing_duration_seconds": _history_processing_duration(job),
         "fund_request_filename": job.fund_request_filename,
         "va_transaction_filename": job.va_transaction_filename,
+        "organization_report_filename": job.organization_report_filename,
         "bank_files": job.bank_files,
         "fund_request": _history_source_counts(
             source_counts.get(FUND_REQUEST_SOURCE_TYPE, {})
@@ -853,6 +965,9 @@ def _serialize_history_job(
         "va_transaction": _history_source_counts(
             source_counts.get(VA_TRANSACTION_SOURCE_TYPE, {})
         ),
+        "payout": _history_source_counts(source_counts.get("payout", {})),
+        "nxpayout": _history_source_counts(source_counts.get("nxpayout", {})),
+        "upi_payout": _history_source_counts(source_counts.get("upi_payout", {})),
         "bank_transaction": _history_bank_counts(
             bank_status_counts,
             unmatched_bank_count,
@@ -1004,6 +1119,63 @@ def iter_va_transaction_results(
         .order_by(ReconciliationResult.id.asc())
     )
 
+    yield from _stream_results(session, statement)
+
+
+def iter_payout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str,
+) -> Iterator[ReconciliationResult]:
+    statement = (
+        select(ReconciliationResult)
+        .where(
+            *_source_result_filters(
+                job_id,
+                PAYOUT_SOURCE_TYPE,
+                internal_status,
+            )
+        )
+        .order_by(ReconciliationResult.id.asc())
+    )
+    yield from _stream_results(session, statement)
+
+
+def iter_nxpayout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str,
+) -> Iterator[ReconciliationResult]:
+    statement = (
+        select(ReconciliationResult)
+        .where(
+            *_source_result_filters(
+                job_id,
+                NXPAYOUT_SOURCE_TYPE,
+                internal_status,
+            )
+        )
+        .order_by(ReconciliationResult.id.asc())
+    )
+    yield from _stream_results(session, statement)
+
+
+def iter_upi_payout_results(
+    session: Session,
+    job_id: uuid.UUID,
+    internal_status: str,
+) -> Iterator[ReconciliationResult]:
+    statement = (
+        select(ReconciliationResult)
+        .where(
+            *_source_result_filters(
+                job_id,
+                UPI_PAYOUT_SOURCE_TYPE,
+                internal_status,
+            )
+        )
+        .order_by(ReconciliationResult.id.asc())
+    )
     yield from _stream_results(session, statement)
 
 

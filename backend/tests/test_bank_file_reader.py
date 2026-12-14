@@ -4,7 +4,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from app.core.file_reader import FileReadError, read_bank_statement_file
+from app.utils.file_reader import FileReadError, read_bank_statement_file
 
 
 def test_reads_csv_with_axis_preamble_and_finds_header(tmp_path: Path):

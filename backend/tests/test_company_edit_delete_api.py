@@ -33,7 +33,7 @@ from app.db_models import (
     UnmatchedBankTransaction,
 )
 from app.main import app
-from app.services.reconciliation_query_service import get_db_session
+from app.services.reconciliation.query import get_db_session
 
 
 @compiles(JSONB, "sqlite")

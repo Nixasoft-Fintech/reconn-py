@@ -57,6 +57,11 @@ class ReconciliationJob(Base):
         nullable=True,
     )
 
+    organization_report_filename: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
     bank_files: Mapped[list | None] = mapped_column(
         JSONB,
         nullable=True,

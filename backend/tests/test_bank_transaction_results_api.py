@@ -23,9 +23,11 @@ from app.db_models import (
     ReconciliationResult,
     ReconciliationSummary,
     UnmatchedBankTransaction,
+    User,
 )
 from app.main import app
-from app.services.reconciliation_query_service import get_db_session
+from app.core.dependencies import get_current_user
+from app.services.reconciliation.query import get_db_session
 
 
 @compiles(JSONB, "sqlite")
@@ -47,6 +49,7 @@ JOB_PAGINATION = uuid.UUID("22222222-2222-2222-2222-222222222222")
 JOB_EMPTY = uuid.UUID("33333333-3333-3333-3333-333333333333")
 JOB_PROCESSING = uuid.UUID("44444444-4444-4444-4444-444444444444")
 JOB_OTHER = uuid.UUID("55555555-5555-5555-5555-555555555555")
+TEST_USER_ID = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 
 
 @pytest.fixture()
@@ -59,6 +62,7 @@ def session_factory():
     Base.metadata.create_all(
         engine,
         tables=[
+            User.__table__,
             ReconciliationJob.__table__,
             ReconciliationResult.__table__,
             UnmatchedBankTransaction.__table__,
@@ -82,7 +86,31 @@ def session_factory():
 
 
 @pytest.fixture()
-def client(session_factory):
+def test_user(session_factory):
+    """Create a persisted user for job foreign keys and authenticated requests."""
+
+    with session_factory() as session:
+        session.add(
+            User(
+                id=TEST_USER_ID,
+                mobile_number="9999999999",
+                hashed_password="test-password-hash",
+                role="customer",
+            )
+        )
+        session.commit()
+
+    # Return a lightweight instance; the dependency override does not need a DB session.
+    return User(
+        id=TEST_USER_ID,
+        mobile_number="9999999999",
+        hashed_password="test-password-hash",
+        role="customer",
+    )
+
+
+@pytest.fixture()
+def client(session_factory, test_user):
     def override_get_db_session():
         session = session_factory()
         try:
@@ -90,20 +118,26 @@ def client(session_factory):
         finally:
             session.close()
 
+    original_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[get_current_user] = lambda: test_user
 
-    with TestClient(app) as test_client:
-        yield test_client
-
-    app.dependency_overrides.clear()
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
 
 
 def _add_job(session, job_id, status="COMPLETED"):
     session.add(
         ReconciliationJob(
             job_id=job_id,
+            user_id=TEST_USER_ID,
             status=status,
             fund_request_filename="fund.csv",
+            expires_at=datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc),
             va_transaction_filename="va.csv",
             completed_at=(
                 datetime(2026, 11, 10, 10, 0, tzinfo=timezone.utc)
