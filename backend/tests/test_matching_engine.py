@@ -1,4 +1,3 @@
-
 from datetime import datetime
 from decimal import Decimal
 
@@ -7,7 +6,6 @@ import pytest
 from app.matching.engine import reconcile_transactions, names_match
 from app.models.bank_transaction import BankTransaction
 from app.models.transaction import SourceTransaction
-
 
 PAYOUT_SOURCE_TYPES = ["payout", "nxpayout", "upi_payout"]
 
@@ -18,10 +16,10 @@ def source(
     txn_id="SRC-1",
     amount="500.00",
     user="ACME FINTECH",
-    status="approved",
+    status="success",
     utr=None,
     reference_number=None,
-    transaction_direction=None,
+    transaction_direction="credit",
 ):
     raw_data = {}
 
@@ -822,8 +820,7 @@ def test_nexasoft_exact_amount_gets_priority_over_cub_fallback(
     )
 
     results_by_source = {
-        item.source.source_transaction_id: item
-        for item in result.results
+        item.source.source_transaction_id: item for item in result.results
     }
 
     # SOURCE-1 must receive the exact NEXASOFT match.
@@ -838,12 +835,50 @@ def test_nexasoft_exact_amount_gets_priority_over_cub_fallback(
 
     # No bank row can be allocated twice.
     allocated_rows = [
-        item.bank.bank_row_number
-        for item in result.results
-        if item.bank is not None
+        item.bank.bank_row_number for item in result.results if item.bank is not None
     ]
 
     assert len(allocated_rows) == 2
     assert len(set(allocated_rows)) == 2
     assert result.summary["unmatched_bank_count"] == 0
 
+
+@pytest.mark.parametrize("source_type", ["fund_request", "va_transaction"])
+def test_debit_source_is_skipped(source_type):
+    result = reconcile_transactions(
+        [
+            source(
+                source_type=source_type,
+                status="success",
+                transaction_direction="debit",
+                utr="UTR123456789",
+            )
+        ],
+        [bank(direction="CREDIT", utr="UTR123456789")],
+    )
+
+    assert result.results == []
+
+
+def test_va_credit_does_not_match_bank_debit():
+    result = reconcile_transactions(
+        [
+            source(
+                source_type="va_transaction",
+                status="success",
+                transaction_direction="credit",
+                utr="UTR123456789",
+            )
+        ],
+        [
+            bank(
+                direction="DEBIT",
+                signed_amount="-500.00",
+                utr="UTR123456789",
+            )
+        ],
+    )
+
+    assert len(result.results) == 1
+    assert result.results[0].final_status == "NOT_FOUND"
+    assert result.results[0].bank is None

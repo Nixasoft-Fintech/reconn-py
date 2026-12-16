@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 FUND_REQUEST_SOURCE_TYPE = "fund_request"
 VA_TRANSACTION_SOURCE_TYPE = "va_transaction"
 
-FUND_REQUEST_ALLOWED_STATUS = "approved"
+FUND_REQUEST_ALLOWED_STATUS = "success"
 VA_TRANSACTION_ALLOWED_STATUS = "success"
 PAYOUT_SOURCE_TYPES = {
     "payout",
@@ -269,6 +269,9 @@ def _find_partial_candidates(
     candidates: list[int] = []
 
     for bank_index, bank_item in enumerate(bank):
+        if not _is_bank_credit(bank_item):
+            continue
+
         bank_references = _bank_references(bank_item)
         if any(
             _is_strong_partial_match(source_ref, bank_ref, config)
@@ -432,7 +435,7 @@ def _reconcile_fund_requests(
     config: MatchingConfig,
     allocated: set[int],
 ) -> list[MatchResult]:
-    """Fund Request matching: approved + exact amount + flexible party name."""
+    """Fund Request matching: successful credits + exact amount + flexible party name."""
     results: list[MatchResult] = []
 
     available_credit_indices = [
@@ -441,6 +444,17 @@ def _reconcile_fund_requests(
 
     for source in sources:
         if (source.source_type or "").strip().casefold() != FUND_REQUEST_SOURCE_TYPE:
+            continue
+
+            # Only beneficiary-side credit records are eligible.
+        transaction_direction = (
+            ((source.raw_data or {}).get("_transaction_direction") or "")
+            .strip()
+            .casefold()
+        )
+
+        # Ignore debit and unknown-direction Fund Request records.
+        if transaction_direction != "credit":
             continue
 
         if (source.status or "").strip().casefold() != FUND_REQUEST_ALLOWED_STATUS:
@@ -545,11 +559,20 @@ def _reconcile_va_transactions(
     va_sources = [
         source
         for source in sources
-        if (source.source_type or "").strip().casefold() == VA_TRANSACTION_SOURCE_TYPE
+        if (
+            (source.source_type or "").strip().casefold() == VA_TRANSACTION_SOURCE_TYPE
+            and ((source.raw_data or {}).get("_transaction_direction") or "")
+            .strip()
+            .casefold()
+            == "credit"
+        )
     ]
 
     bank_by_reference: dict[str, list[int]] = defaultdict(list)
     for bank_index, item in enumerate(bank):
+        if not _is_bank_credit(item):
+            continue
+
         for reference in _bank_references(item):
             bank_by_reference[reference].append(bank_index)
 
