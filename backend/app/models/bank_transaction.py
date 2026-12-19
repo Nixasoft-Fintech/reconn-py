@@ -18,6 +18,7 @@ class BankTransaction:
     narration: str | None = None
     direction: str | None = None
     signed_amount: Decimal | None = None
+    status: str | None = None
 
     # Extracted references
     extracted_references: list[str] = field(default_factory=list)
@@ -64,6 +65,7 @@ class BankTransaction:
             "signed_amount": (
                 str(self.signed_amount) if self.signed_amount is not None else None
             ),
+            "status": self.status,
             "bank_name": self.bank_name,
             "bank_account_number": self.bank_account_number,
             "account_holder": self.account_holder,

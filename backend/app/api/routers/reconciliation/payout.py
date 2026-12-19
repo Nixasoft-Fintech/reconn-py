@@ -39,10 +39,12 @@ from .common import (
 
 router = APIRouter()
 
+
 @router.get("/api/reconciliation/{job_id}/payouts")
 def get_payout_results(
     job_id: uuid.UUID,
     status: PayoutResultStatus = Query(...),
+    source_status: TextFilterParam = None,
     search: TextFilterParam = None,
     page: PageParam = DEFAULT_PAGE,
     limit: LimitParam = DEFAULT_LIMIT,
@@ -55,7 +57,10 @@ def get_payout_results(
 
     internal_status = PAYOUT_FRONTEND_STATUS_MAP[status]
 
-    filters = ResultSearchFilters(search=search)
+    filters = ResultSearchFilters(
+        search=search,
+        source_status=source_status,
+    )
 
     total = count_payout_results(session, job_id, internal_status, filters)
 
@@ -85,7 +90,6 @@ def get_payout_results(
     }
 
 
-
 @router.get("/api/reconciliation/{job_id}/payouts/export")
 def export_payout_results(
     job_id: uuid.UUID,
@@ -105,4 +109,3 @@ def export_payout_results(
         ),
         build_export_filename("payouts", status, job_id),
     )
-

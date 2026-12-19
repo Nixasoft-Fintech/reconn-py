@@ -357,6 +357,7 @@ def _build_unmatched_bank_record(
         amount=bank.amount,
         direction=bank.direction,
         raw_data=_json_safe(bank.raw_data),
+        status=bank.status,
         bank_account_number=bank.bank_account_number,
         account_holder=bank.account_holder,
         bank_format=bank.bank_format,

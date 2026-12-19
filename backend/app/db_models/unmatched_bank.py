@@ -91,6 +91,11 @@ class UnmatchedBankTransaction(Base):
         nullable=True,
     )
 
+    status: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
     # Preserve the complete original bank statement row
     raw_data: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB,

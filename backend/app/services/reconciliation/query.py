@@ -62,6 +62,7 @@ class ResultSearchFilters:
     bank: str | None = None
     bank_row_number: int | None = None
     search: str | None = None
+    source_status: str | None = None
 
 
 def _clean_text(value: str | None) -> str | None:
@@ -132,7 +133,12 @@ def _universal_search_condition(
         conditions.append(amount_column == amount)
 
     row_number = _try_int(needle)
-    if row_number is not None and bank_row_number_column is not None:
+
+    if (
+        row_number is not None
+        and bank_row_number_column is not None
+        and -2147483648 <= row_number <= 2147483647
+    ):
         conditions.append(bank_row_number_column == row_number)
 
     if not conditions:
@@ -272,6 +278,13 @@ def _source_result_filters(
             bank_row_number_column=ReconciliationResult.bank_row_number,
         )
     )
+
+    source_status = _clean_text(search.source_status) if search else None
+
+    if source_status:
+        filters.append(
+            func.lower(ReconciliationResult.source_status) == source_status.lower()
+        )
     return tuple(filters)
 
 
@@ -1347,6 +1360,7 @@ def serialize_unmatched_bank(
         "bank_value_date": _text(row.value_date),
         "bank_narration": row.narration,
         "bank_direction": row.direction,
+        "bank_status": row.status,
         "bank_account_number": row.bank_account_number,
         "bank_account_holder": row.account_holder,
         "bank_format": row.bank_format,

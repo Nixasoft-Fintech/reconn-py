@@ -45,6 +45,7 @@ router = APIRouter()
 def get_fund_request_results(
     job_id: uuid.UUID,
     status: FundRequestResultStatus = Query(...),
+    source_status: TextFilterParam = None,
     search: TextFilterParam = None,
     reference: TextFilterParam = None,
     amount: AmountFilterParam = None,
@@ -68,6 +69,7 @@ def get_fund_request_results(
         bank=bank,
         bank_row_number=bank_row_number,
         search=search,
+        source_status=source_status,
     )
     total = count_fund_request_results(
         session,

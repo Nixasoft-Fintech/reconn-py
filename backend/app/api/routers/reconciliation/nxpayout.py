@@ -44,6 +44,7 @@ router = APIRouter()
 def get_nxpayout_results(
     job_id: uuid.UUID,
     status: PayoutResultStatus = Query(...),
+    source_status: TextFilterParam = None,
     search: TextFilterParam = None,
     page: PageParam = DEFAULT_PAGE,
     limit: LimitParam = DEFAULT_LIMIT,
@@ -56,7 +57,10 @@ def get_nxpayout_results(
 
     internal_status = PAYOUT_FRONTEND_STATUS_MAP[status]
 
-    filters = ResultSearchFilters(search=search)
+    filters = ResultSearchFilters(
+        search=search,
+        source_status=source_status,
+    )
 
     total = count_nxpayout_results(session, job_id, internal_status, filters)
 

@@ -179,6 +179,7 @@ class BankColumnMapping:
     user: str | None = None
     beneficiary_name: str | None = None
     narration: str | None = None
+    status: str | None = None
 
     @classmethod
     def from_dict(
@@ -243,6 +244,7 @@ class BankColumnMapping:
                 self.user,
                 self.beneficiary_name,
                 self.narration,
+                self.status,
             )
             if value
         ]
@@ -419,6 +421,13 @@ class BankStatementAdapter:
                 else None
             )
 
+            # Original transaction status.
+            status = (
+                clean_text(row.get(self.mapping.status))
+                if self.mapping.status
+                else None
+            )
+
             # Create common bank transaction object.
             transaction = BankTransaction(
                 bank_row_number=row_number,
@@ -438,6 +447,7 @@ class BankStatementAdapter:
                 value_date=value_date,
                 extracted_references=extracted_references,
                 raw_data=raw,
+                status=status,
             )
 
             records.append(transaction)
@@ -487,4 +497,3 @@ def normalize_bank_statement(
     transactions = adapter.normalize(frame)
 
     return profile, transactions
-
