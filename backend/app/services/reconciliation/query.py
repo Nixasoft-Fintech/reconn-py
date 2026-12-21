@@ -15,8 +15,9 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import logger
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import Text, case, cast, func, or_, select
 from sqlalchemy.orm import Session
+import re
 
 from app.database.connection import SessionLocal
 from app.db_models import (
@@ -1380,3 +1381,176 @@ def serialize_unmatched_bank(
         "company_id": None,
         "settlement_remarks": None,
     }
+
+
+def enrich_excluded_results_with_bank_details(
+    session: Session,
+    job_id: uuid.UUID,
+    rows: list[ReconciliationResult],
+) -> list[dict[str, Any]]:
+    """
+    Attach preferred bank details to excluded organization transactions.
+
+    Bank records are matched using source_data TxnID.
+    When multiple records match, the record with richer structured
+    transaction information is preferred.
+    """
+
+    serialized_rows = [serialize_result(row) for row in rows]
+
+    # 1. Extract organization transaction IDs.
+    transaction_ids = {
+        str(row.source_data.get("TxnID")).strip()
+        for row in rows
+        if row.final_status == "EXCLUDED_BY_STATUS"
+        and isinstance(row.source_data, dict)
+        and row.source_data.get("TxnID") is not None
+        and str(row.source_data.get("TxnID")).strip()
+    }
+
+    if not transaction_ids:
+        return serialized_rows
+
+    # 2. Normalize IDs for case-insensitive matching.
+    normalized_ids = {
+        transaction_id.lower(): transaction_id for transaction_id in transaction_ids
+    }
+
+    # 3. Build combined regex pattern.
+    pattern = "|".join(
+        re.escape(transaction_id)
+        for transaction_id in sorted(
+            normalized_ids,
+            key=len,
+            reverse=True,
+        )
+    )
+
+    raw_data_text = cast(UnmatchedBankTransaction.raw_data, Text)
+
+    # 4. Fetch potential matching bank records.
+    bank_rows = session.scalars(
+        select(UnmatchedBankTransaction).where(
+            UnmatchedBankTransaction.job_id == job_id,
+            UnmatchedBankTransaction.active_settlement_id.is_(None),
+            or_(
+                func.lower(UnmatchedBankTransaction.utr).in_(normalized_ids.keys()),
+                func.lower(UnmatchedBankTransaction.reference).in_(
+                    normalized_ids.keys()
+                ),
+                UnmatchedBankTransaction.narration.op("~*")(pattern),
+                raw_data_text.op("~*")(pattern),
+            ),
+        )
+    ).all()
+
+    # 5. Store one preferred bank record per organization transaction ID.
+    matches_by_id: dict[str, UnmatchedBankTransaction] = {}
+
+    def get_bank_priority(
+        bank_row: UnmatchedBankTransaction,
+    ) -> tuple[int, int]:
+        """
+        Prefer dedicated UTR/reference fields and structured data.
+        """
+        utr = str(bank_row.utr or "").strip()
+        reference = str(bank_row.reference or "").strip()
+        raw_data = bank_row.raw_data or {}
+
+        dedicated_fields = int(bool(utr)) + int(bool(reference))
+
+        structured_fields = sum(
+            bool(raw_data.get(field))
+            for field in (
+                "Beneficiary Name",
+                "Transaction Status",
+                "Product Name",
+                "Transaction Description",
+            )
+        )
+
+        return dedicated_fields, structured_fields
+
+    def add_match(
+        normalized_id: str,
+        bank_row: UnmatchedBankTransaction,
+    ) -> None:
+        existing = matches_by_id.get(normalized_id)
+
+        if existing is None:
+            matches_by_id[normalized_id] = bank_row
+            return
+
+        if get_bank_priority(bank_row) > get_bank_priority(existing):
+            matches_by_id[normalized_id] = bank_row
+
+    # 6. Match bank records.
+    compiled_pattern = re.compile(pattern, re.IGNORECASE)
+
+    for bank_row in bank_rows:
+
+        # Dedicated UTR/reference fields require exact equality.
+        for value in (bank_row.utr, bank_row.reference):
+            normalized_value = str(value or "").strip().lower()
+
+            if normalized_value in normalized_ids:
+                add_match(normalized_value, bank_row)
+
+        # Narration and raw bank values allow substring matching.
+        text_values = [
+            bank_row.narration,
+            *(bank_row.raw_data or {}).values(),
+        ]
+
+        for value in text_values:
+            if value is None:
+                continue
+
+            for match in compiled_pattern.finditer(str(value)):
+                normalized_id = match.group().lower()
+
+                if normalized_id in normalized_ids:
+                    add_match(normalized_id, bank_row)
+
+    # 7. Attach selected bank details to serialized results.
+    for row, serialized in zip(rows, serialized_rows):
+
+        if row.final_status != "EXCLUDED_BY_STATUS":
+            continue
+
+        transaction_id = str((row.source_data or {}).get("TxnID") or "").strip().lower()
+
+        bank_row = matches_by_id.get(transaction_id)
+
+        serialized["account_lookup_status"] = "FOUND" if bank_row else "NO_UNIQUE_MATCH"
+
+        if bank_row is None:
+            continue
+
+        raw_data = bank_row.raw_data or {}
+        beneficiary_name = raw_data.get("Beneficiary Name")
+
+        bank_field_mapping = {
+            "bank_row_number": bank_row.statement_row_number,
+            "bank_name": bank_row.bank_name,
+            "bank_utr": bank_row.utr,
+            "bank_reference": bank_row.reference,
+            "bank_amount": _text(bank_row.amount),
+            "bank_signed_amount": _text(bank_row.signed_amount),
+            "bank_user": beneficiary_name or bank_row.account_holder,
+            "bank_date": _text(bank_row.transaction_date),
+            "bank_value_date": _text(bank_row.value_date),
+            "bank_narration": bank_row.narration,
+            "bank_direction": bank_row.direction,
+            "bank_status": bank_row.status,
+            "bank_account_number": bank_row.bank_account_number,
+            "bank_account_holder": (beneficiary_name or bank_row.account_holder),
+            "bank_format": bank_row.bank_format,
+            "bank_source_filename": bank_row.source_filename,
+            "bank_extracted_references": bank_row.extracted_references,
+            "bank_data": raw_data,
+        }
+
+        serialized.update(bank_field_mapping)
+
+    return serialized_rows

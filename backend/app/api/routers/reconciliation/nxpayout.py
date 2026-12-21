@@ -13,6 +13,7 @@ from app.services.reconciliation.query import (
     get_db_session,
     list_nxpayout_results,
     serialize_result,
+    enrich_excluded_results_with_bank_details,
 )
 from app.services.csv_export_service import (
     build_export_filename,
@@ -86,7 +87,11 @@ def get_nxpayout_results(
         "total_pages": total_pages,
         "has_next": page < total_pages,
         "has_previous": page > 1,
-        "items": [serialize_result(row) for row in rows],
+        "items": enrich_excluded_results_with_bank_details(
+            session,
+            job_id,
+            rows,
+        ),
     }
 
 

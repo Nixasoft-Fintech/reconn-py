@@ -14,6 +14,7 @@ from .payout import router as payout_router
 from .reconcile import router as reconcile_router
 from .upi_payout import router as upi_payout_router
 from .va_transaction import router as va_transaction_router
+from .combined_payout_export import router as combined_payout_report
 
 router = APIRouter()
 
@@ -31,3 +32,4 @@ router.include_router(payout_router)
 router.include_router(reconcile_router)
 router.include_router(upi_payout_router)
 router.include_router(va_transaction_router)
+router.include_router(combined_payout_report)

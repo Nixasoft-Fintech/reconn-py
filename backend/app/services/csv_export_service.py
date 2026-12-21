@@ -19,6 +19,8 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+from itertools import chain, islice
+
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
 
@@ -31,6 +33,7 @@ from app.services.reconciliation.query import (
     iter_payout_results,
     iter_nxpayout_results,
     iter_upi_payout_results,
+    enrich_excluded_results_with_bank_details,
 )
 
 Column = tuple[str, Callable[[Any], Any]]
@@ -192,6 +195,30 @@ PAYOUT_COLUMNS: tuple[Column, ...] = (
     ("Exception Reason", lambda row: row.exception_reason),
 )
 
+ALL_PAYOUT_COLUMNS: tuple[Column, ...] = (
+    # Organization Transaction Details
+    ("Database ID", lambda row: row.get("source_transaction_id")),
+    ("TxnID", lambda row: (row.get("source_data") or {}).get("TxnID")),
+    ("APITxnID", lambda row: (row.get("source_data") or {}).get("APITxnID")),
+    ("UTR", lambda row: (row.get("source_data") or {}).get("UTR")),
+    ("VENDOR", lambda row: (row.get("source_data") or {}).get("VENDOR")),
+    ("Username", lambda row: (row.get("source_data") or {}).get("Username")),
+    ("Amount", lambda row: (row.get("source_data") or {}).get("Amount")),
+    ("Charge", lambda row: (row.get("source_data") or {}).get("Charge")),
+    ("Status", lambda row: (row.get("source_data") or {}).get("Status")),
+    ("Product", lambda row: (row.get("source_data") or {}).get("Product")),
+    # Bank Transaction Details
+    ("Date", lambda row: row.get("bank_date")),
+    ("Bank UTR", lambda row: row.get("bank_utr")),
+    ("Reference", lambda row: row.get("bank_reference")),
+    ("Description", lambda row: row.get("bank_narration")),
+    ("Bank Amount", lambda row: row.get("bank_amount")),
+    ("Direction", lambda row: row.get("bank_direction")),
+    ("Bank Status", lambda row: row.get("bank_status")),
+    ("Bank Product", lambda row: (row.get("bank_data") or {}).get("Product Name")),
+)
+
+
 def _format_value(value: Any) -> str:
     """Convert a persisted value into a safe CSV cell.
 
@@ -312,6 +339,7 @@ def va_transaction_csv(
         ),
     )
 
+
 def payout_csv(
     bind: Bind,
     job_id: Any,
@@ -364,6 +392,55 @@ def upi_payout_csv(
             internal_status,
         ),
     )
+
+
+def _iter_enriched_payout_results(
+    session: Session,
+    job_id: Any,
+    internal_status: str | tuple[str, ...],
+    batch_size: int = 500,
+) -> Iterator[dict[str, Any]]:
+    """Stream enriched Payout, UPI Payout and NXPayout results."""
+
+    product_iterators = (
+        iter_payout_results(session, job_id, internal_status),
+        iter_upi_payout_results(session, job_id, internal_status),
+        iter_nxpayout_results(session, job_id, internal_status),
+    )
+
+    for results in product_iterators:
+        while True:
+            batch = list(islice(results, batch_size))
+
+            if not batch:
+                break
+
+            enriched_rows = enrich_excluded_results_with_bank_details(
+                session,
+                job_id,
+                batch,
+            )
+
+            yield from enriched_rows
+
+
+def all_payouts_csv(
+    bind: Bind,
+    job_id: Any,
+    internal_status: str | tuple[str, ...],
+) -> Iterator[str]:
+    """Stream combined enriched Payout, UPI Payout and NXPayout results."""
+
+    return _stream_csv(
+        bind,
+        ALL_PAYOUT_COLUMNS,
+        lambda session: _iter_enriched_payout_results(
+            session,
+            job_id,
+            internal_status,
+        ),
+    )
+
 
 def bank_matched_csv(
     bind: Bind,
