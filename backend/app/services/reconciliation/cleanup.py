@@ -33,36 +33,27 @@ def cleanup_expired_reconciliations():
 
                 job_ids = [job.job_id for job in expired_jobs]
 
-                # Explicitly remove settlement targets because
-                # their job_id column has no foreign key.
                 db.execute(
                     delete(ManualSettlementTarget).where(
                         ManualSettlementTarget.job_id.in_(job_ids)
                     )
                 )
 
-                # Delete parent jobs.
-                # PostgreSQL cascades remove related records,
-                # including manual settlements and their targets.
                 for job in expired_jobs:
-                    logger.info(
-                        "Deleting expired reconciliation: %s",
-                        job.job_id,
-                    )
                     db.delete(job)
 
                 batch_count = len(expired_jobs)
 
             total_deleted += batch_count
 
-        logger.info(
-            "Cleanup completed. Deleted %s reconciliation jobs.",
-            total_deleted,
-        )
+        logger.info("Cleanup completed. Deleted %s jobs.", total_deleted)
+
+        return total_deleted
 
     except Exception:
         logger.exception("Reconciliation cleanup failed")
         raise
+
 
 
 if __name__ == "__main__":
