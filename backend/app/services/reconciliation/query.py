@@ -990,25 +990,28 @@ def _serialize_history_job(
 ) -> dict[str, Any]:
     """Serialize a persisted job without running reconciliation."""
 
+    saved_summary = (
+        job.summary.summary_data if job.summary and job.summary.summary_data else {}
+    )
+
     return {
         "job_id": str(job.job_id),
         "status": job.status,
         "created_at": (job.created_at.isoformat() if job.created_at else None),
         "completed_at": (job.completed_at.isoformat() if job.completed_at else None),
         "processing_duration_seconds": _history_processing_duration(job),
+        # Uploaded files
         "fund_request_filename": job.fund_request_filename,
         "va_transaction_filename": job.va_transaction_filename,
         "organization_report_filename": job.organization_report_filename,
         "bank_files": job.bank_files,
-        "fund_request": _history_source_counts(
-            source_counts.get(FUND_REQUEST_SOURCE_TYPE, {})
-        ),
-        "va_transaction": _history_source_counts(
-            source_counts.get(VA_TRANSACTION_SOURCE_TYPE, {})
-        ),
-        "payout": _history_source_counts(source_counts.get("payout", {})),
-        "nxpayout": _history_source_counts(source_counts.get("nxpayout", {})),
-        "upi_payout": _history_source_counts(source_counts.get("upi_payout", {})),
+        # Product summaries from the original frontend summary
+        "fund_request": saved_summary.get("fund_request", {}),
+        "va_transaction": saved_summary.get("va_transaction", {}),
+        "payout": saved_summary.get("payout", {}),
+        "nxpayout": saved_summary.get("nxpayout", {}),
+        "upi_payout": saved_summary.get("upi_payout", {}),
+        # Bank summary
         "bank_transaction": _history_bank_counts(
             bank_status_counts,
             unmatched_bank_count,
